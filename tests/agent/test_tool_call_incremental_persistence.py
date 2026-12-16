@@ -23,6 +23,8 @@ makes the corresponding assertion fail.
 """
 
 import copy
+import json
+import logging
 import sqlite3
 from types import SimpleNamespace
 from pathlib import Path
@@ -180,6 +182,96 @@ def test_run_conversation_flushes_assistant_tool_call_before_execution():
     assert result["final_response"] == "done"
 
 
+@pytest.mark.parametrize("marker,explainer", [
+    ("ok", True), ("locked", True), ("locked", False), ("refused", True), ("stopped", True),
+])
+def test_registry_dispatch_requires_a_durable_attempt(tmp_path, monkeypatch, caplog, marker, explainer):
+    from agent.turn_explainers import is_turn_explainer_reply
+    from persistence.conversation.messages import ConversationRequest
+    from tools.registry import ToolEntry, registry
+
+    agent = _make_agent()
+    sid = "registry-attempt"
+    path = tmp_path / "state.db"
+    db = _attach_real_session_db(agent, path, sid)
+    observed = []
+
+    def handler(args):
+        observed.append("entered")
+        with open_persistence_reader(path) as reader:
+            rows = conversation(reader, sid, ConversationRequest(repair_alternation=False))
+            request, = [m for m in rows if m.get("tool_calls")]
+            counts = reader.messages.tool_attempt_counts(sid, request["message_uid"])
+            observed.append(counts.get(request["_tool_call_uids"]["call_1"]))
+        return '{"result":"ok"}'
+
+    schema = _make_tool_defs("web_search")[0]["function"]
+    schema["parameters"]["properties"]["query"] = {"type": "string"}
+    entry = ToolEntry(
+        name="web_search", toolset="web", schema=schema,
+        handler=handler, check_fn=None, requires_env=[], is_async=False, description="", emoji="",
+    )
+    original = registry.get_entry
+    monkeypatch.setattr(registry, "get_entry", lambda name, **kw: entry if name == entry.name else original(name, **kw))
+    monkeypatch.setattr(agent, "_turn_completion_explainer_enabled", lambda: explainer)
+    calls = [_mock_tool_call(arguments='{"query":"first"}')]
+    if marker == "refused":
+        from tools import calls as call_path
+        guards = MagicMock(wraps=call_path._pre_dispatch_guards)
+        monkeypatch.setattr(call_path, "_pre_dispatch_guards", guards)
+    if marker in ("locked", "refused"):
+        calls.append(_mock_tool_call(arguments='{"query":"second"}', call_id="call_2"))
+        monkeypatch.setattr(agent, "_execute_tool_calls_concurrent", agent._execute_tool_calls_sequential)
+    if marker != "ok":
+        record = type(db.messages).record_tool_attempt
+
+        def reject(self, *args, **kwargs):
+            if marker == "refused":
+                return False
+            if kwargs["call_id"] == "call_1":
+                written = record(self, *args, **kwargs)
+                if marker == "stopped":
+                    agent._interrupt_requested = True
+                return written
+            raise sqlite3.OperationalError("database is locked")
+
+        monkeypatch.setattr(type(db.messages), "record_tool_attempt", reject)
+    create = agent.client.chat.completions.create
+    create.side_effect = [
+        _mock_response(content="", finish_reason="tool_calls", tool_calls=calls),
+        _mock_response(content="done"),
+    ]
+    caplog.set_level(logging.INFO, logger="tools.registry")
+    try:
+        reply = agent.run_conversation("Look it up")
+    finally:
+        db.close()
+    assert observed == ([] if marker in ("refused", "stopped") else ["entered", 1])
+    # A refused start is the call's result, not a dispatch crash: no ERROR traceback per Stop or busy store.
+    registry_logs = [r for r in caplog.records if r.name == "tools.registry"]
+    assert not [r for r in registry_logs if r.levelno >= logging.ERROR]
+    assert any("not started" in r.getMessage() for r in registry_logs) == (marker != "ok")
+    if marker == "refused":
+        assert guards.call_count == 1
+    if marker == "stopped":
+        assert reply["turn_exit_reason"] == "interrupted_by_user"
+    elif marker == "ok":
+        assert reply["final_response"] == "done"
+    else:
+        assert reply["failed"] and create.call_count == 1
+        assert reply["turn_exit_reason"] == "session_persistence_failed"
+        assert reply["final_response"] == reply["error"]
+        # Cron and memory retention withhold explainer text; the tool-round variants must read as one.
+        assert is_turn_explainer_reply(reply["final_response"], reply["turn_exit_reason"], model=agent.model,
+                                       formatter=type(agent)._format_turn_completion_explanation)
+        # "refused": no handler ran, so the usual resend advice holds; "locked": call_1 ran first.
+        assert ("before repeating" in reply["error"]) == (marker == "locked")
+        assert ("send your message again" in reply["error"]) == (marker == "refused")
+        if marker == "locked":
+            assert reply["failure_reason"] == "session_persistence_failed:locked"
+            assert "busy" in reply["error"]
+
+
 def test_interim_assistant_is_durable_before_ui_projection_on_abnormal_exit(tmp_path):
     """A visible interim assistant row must survive an immediate process exit.
 
@@ -256,6 +348,29 @@ def test_failed_assistant_persist_blocks_ui_projection_and_tool_side_effects():
     assert isinstance(result.get("error"), str) and result["error"].strip() != ""
 
 
+def test_a_refused_tool_start_is_the_calls_result_not_a_dispatch_crash(monkeypatch, caplog):
+    from tools.context import ToolNotStarted
+    from tools.registry import ToolEntry, registry
+
+    entered = []
+    entry = ToolEntry(
+        name="web_search", toolset="web", schema=_make_tool_defs("web_search")[0]["function"],
+        handler=lambda args: entered.append(args) or "{}", check_fn=None, requires_env=[], is_async=False,
+        description="", emoji="",
+    )
+    original = registry.get_entry
+    monkeypatch.setattr(registry, "get_entry", lambda name, **kw: entry if name == entry.name else original(name, **kw))
+
+    def refuse():
+        raise ToolNotStarted("Tool not started: interrupted")
+
+    caplog.set_level(logging.INFO, logger="tools.registry")
+    result = json.loads(registry.dispatch("web_search", {}, _before_handler=refuse))
+    assert entered == []
+    assert result["error"] == "Tool not started: interrupted"
+    assert not [r for r in caplog.records if r.levelno >= logging.ERROR]
+
+
 def test_locked_flush_exception_surfaces_locked_cause_in_result_contract():
     """SQLite write-lock contention must surface as a 'locked' cause.
 
@@ -293,6 +408,38 @@ def test_locked_flush_exception_surfaces_locked_cause_in_result_contract():
     assert isinstance(result.get("error"), str) and result["error"].strip() != ""
     assert "busy" in result["error"].lower()
     assert "disk" not in result["error"].lower()
+
+
+def test_locked_request_after_an_earlier_tool_does_not_suggest_repeating(monkeypatch):
+    from agent.turn_tool_tally import count_attempt
+
+    agent = _make_agent()
+    create = agent.client.chat.completions.create
+    create.side_effect = [
+        _mock_response(content="", finish_reason="tool_calls", tool_calls=[_mock_tool_call(call_id=cid)])
+        for cid in ("first", "second")
+    ]
+
+    def execute(message, messages, *args):
+        count_attempt(agent)
+        messages.append(make_tool_result_message("web_search", "done", message.tool_calls[0].id))
+
+    def flush(messages, *args, **kwargs):
+        if messages and messages[-1].get("tool_calls") and messages[-1]["tool_calls"][0]["id"] == "second":
+            raise sqlite3.OperationalError("database is locked")
+        return True
+
+    persisted = []
+    monkeypatch.setattr(agent, "_flush_messages_to_session_db", flush)
+    monkeypatch.setattr(agent, "_execute_tool_calls", execute)
+    monkeypatch.setattr(agent, "_persist_session", lambda messages, *a, **k: persisted.append(copy.deepcopy(messages)))
+    reply = agent.run_conversation("Look up both")
+    assert reply["tool_calls_attempted"] == 1
+    assert reply["failure_reason"] == "session_persistence_failed:locked"
+    assert "before repeating" in reply["final_response"]
+    # Storage may be healthy again by the closing save: the unsent request must not carry the warning as model text.
+    request, = [m for m in persisted[-1] if m.get("tool_calls") and m["tool_calls"][0]["id"] == "second"]
+    assert not request.get("content")
 
 
 def test_persistence_cause_resets_between_turns():

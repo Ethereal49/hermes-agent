@@ -28,7 +28,7 @@ from gateway.config import Platform
 from gateway.media_repair import repair_explicit_computer_use_media_paths
 from gateway.platforms.base import _AUDIO_EXTS, BasePlatformAdapter
 from gateway.platforms.base_exec_approval import ea_default_reason_text
-from gateway.run_resume_evidence import resume_evidence_history
+from gateway.run_resume_evidence import ResumeEvidence, resume_evidence_history
 from gateway.turn_context import TurnContext
 from hermes_cli.config import cfg_get
 from hermes_cli.plugins_dispatch import stream_held
@@ -1131,18 +1131,19 @@ class TurnRunner(GatewayTurnProgressMixin, GatewaySessionAgentMixin):
             getattr(entry, "last_resume_marked_at", None), window_secs=window,
         )
 
-        def evidence():
+        def evidence() -> ResumeEvidence:
             if self._live_resume_history is not None:
-                return self._live_resume_history
+                return ResumeEvidence(self._live_resume_history)
             return resume_evidence_history(self._runner.session_store, entry, ctx, agent_history,
                                            separate_observed=_uses_telegram_observed_group_context(ctx.channel_prompt))
 
         if resume_pending and (interruption_is_fresh or mark_is_fresh):
             # Empty message = the startup auto-resume turn; there is no NEW user message.
             had_text = isinstance(ctx.message, str) and bool(ctx.message.strip())
+            found = evidence()
             ctx.message, resumed_persist = _prepare_resume_pending_message(
-                resume_reason, ctx.message, interactive=self._resume_note_interactive(), history=evidence(),
-                shown=agent_history,
+                resume_reason, ctx.message, interactive=self._resume_note_interactive(), history=found.history,
+                shown=agent_history, dispatched=found.dispatched,
             )
             # Real text keeps the inbound durable form (e.g. image refs, not the vision note).
             persist_override = persist_override if had_text and persist_override is not None else resumed_persist
@@ -1162,9 +1163,10 @@ class TurnRunner(GatewayTurnProgressMixin, GatewaySessionAgentMixin):
         # did not fire (freshness signals disagreed, marker cleared) we must NOT hand the model a blank
         # user turn. Restricted to resume_pending sessions so caption-less image turns are untouched.
         if isinstance(ctx.message, str) and not ctx.message.strip() and resume_pending:
+            found = evidence()
             ctx.message = build_resume_recovery_note(
-                resume_reason, "", interactive=self._resume_note_interactive(), history=evidence(),
-                shown=agent_history)
+                resume_reason, "", interactive=self._resume_note_interactive(), history=found.history,
+                shown=agent_history, dispatched=found.dispatched)
         return persist_override, ctx.persist_user_timestamp
 
     def _native_image_run_message(self):

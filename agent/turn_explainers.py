@@ -55,7 +55,10 @@ _EXIT_REASON_PREFIX_EXPLANATIONS = tuple(
 _PERSISTENCE_CAUSES = frozenset({"compression", "compression_closed", "turn_lease", "session_row_missing", "locked", "replaced", "deleted_wal", "corrupt", "fts_index", "disk"})
 
 
-def _persistence_explanation_key(cause: Optional[str]) -> str:
+def _persistence_explanation_key(cause: Optional[str], tools_may_have_run: bool = False) -> str:
+    # Once a tool may have run, the per-cause "send it again" advice could repeat its action.
+    if tools_may_have_run:
+        return "explainer.persistence.tool_round_busy" if cause == "locked" else "explainer.persistence.tool_round"
     return f"explainer.persistence.{cause}" if cause in _PERSISTENCE_CAUSES else "explainer.persistence.default"
 
 
@@ -236,8 +239,12 @@ class TurnExplainersMixin:
     @staticmethod
     def _format_turn_completion_explanation(
         turn_exit_reason: str, persistence_cause: Optional[str] = None, db_path=None, model: str = "",
+        tools_may_have_run: bool = False,
     ) -> str:
         """User-facing explanation for an abnormal turn ending, or "" for normal / unknown reasons.
+
+        ``tools_may_have_run`` (a tool round could not be saved after a tool may have run) selects the
+        storage copy that asks the user to check before repeating anything.
 
         ``text_response(...)`` is the healthy terminal; unknown/diagnostic-only reasons (e.g.
         ``guardrail_halt``, which surfaces its own message) are not second-guessed.
@@ -272,7 +279,7 @@ class TurnExplainersMixin:
 
                 fill["db_path"] = str(db_path or store_location(profile_scope()))
                 fill["backups_dir"] = str(get_default_hermes_root() / "backups")
-            body = t(_persistence_explanation_key(persistence_cause), **fill)
+            body = t(_persistence_explanation_key(persistence_cause, tools_may_have_run), **fill)
         else:
             body = None
         return t("explainer.no_reply_prefix") + body if body else ""
@@ -299,10 +306,14 @@ def is_turn_explainer_reply(reply: Any, turn_exit_reason: Optional[str] = None, 
     if not text:
         return False
     fmt = formatter or TurnExplainersMixin._format_turn_completion_explanation
-    model_forms = ({"model": model}, {}) if model is not None else ({"model": _MODEL_SLOT}, {})
+    forms: tuple[dict[str, Any], ...] = tuple(
+        {**form, **after_tools}
+        for form in (({"model": model}, {}) if model is not None else ({"model": _MODEL_SLOT}, {}))
+        for after_tools in ({}, {"tools_may_have_run": True})
+    )
     for reason in ((turn_exit_reason,) if turn_exit_reason else _explainer_reasons()):
         for cause in (None, *PERSISTENCE_ERROR_CAUSES):
-            for kwargs in model_forms:
+            for kwargs in forms:
                 try:
                     try:
                         variant = fmt(reason, cause, **kwargs)

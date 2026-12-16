@@ -1029,14 +1029,14 @@ def _is_fresh_gateway_interruption(
 
 
 def build_resume_recovery_note(reason: Optional[str], message: str = "", *, interactive: bool = True,
-                               history: Any = (), shown: Any = None) -> str:
+                               history: Any = (), shown: Any = None, dispatched: frozenset[str] = frozenset()) -> str:
     """Build the resume-pending recovery system note for an interrupted turn (empty ``message`` = auto-resume).
 
     An empty auto-resume continues the unanswered task on every platform, never a "restored, what next?"
     ack; non-interactive platforms (``interactive_resume = False``) also stay silent (#57056). A real new
     message comes first, but a "continue" or a correction resumes the task (the restart notice promises
     that). A tool call with no recorded result has an unknown effect: inspect state, never blindly redo it.
-    ``history`` names the calls ``shown`` (the replay, default ``history``) hides; who can be asked is ``interactive``, never message text.
+    ``history`` names the calls ``shown`` (the replay, default ``history``) hides, marking ``dispatched`` call uids; who can be asked is ``interactive``, never message text.
     """
     reason_phrase = (
         "a gateway restart" if reason == "restart_timeout"
@@ -1066,12 +1066,12 @@ def build_resume_recovery_note(reason: Optional[str], message: str = "", *, inte
         f"irreversible action, {unverifiable}")
     return (f"[System note: The previous turn was interrupted by {reason_phrase}; the gateway is now back online. "
             f"Any restart/shutdown command in the history has already run — do NOT re-execute or verify it. "
-            f"{resume_guidance} {tail_guidance}{unanswered_tool_calls_record(history, shown)}]"
+            f"{resume_guidance} {tail_guidance}{unanswered_tool_calls_record(history, shown, dispatched)}]"
             + (f"\n\n{message}" if message else ""))
 
 
 def _prepare_resume_pending_message(reason: Optional[str], message: Optional[str], *, interactive: bool = True,
-                                    history: Any = (), shown: Any = None) -> tuple[str, str]:
+                                    history: Any = (), shown: Any = None, dispatched: frozenset[str] = frozenset()) -> tuple[str, str]:
     """Return the recovery message and the user text to persist.
 
     Empty original: persist the note (a "" user row trips the pre-call sanitizer). Real text: persist clean.
@@ -1083,7 +1083,7 @@ def _prepare_resume_pending_message(reason: Optional[str], message: Optional[str
     words: the transcript stays scaffold-free (the model still receives the wrapped note), and a non-empty
     row never trips the sanitizer.
     """
-    recovery_message = build_resume_recovery_note(reason, message or "", interactive=interactive, history=history, shown=shown)
+    recovery_message = build_resume_recovery_note(reason, message or "", interactive=interactive, history=history, shown=shown, dispatched=dispatched)
     persist_message = message if isinstance(message, str) and message.strip() else recovery_message
     return recovery_message, persist_message
 
