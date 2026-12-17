@@ -691,10 +691,13 @@ def relay_operation(connection, operation, params):
     if set(params) - fields[operation]:
         raise AuthorityRefusal('invalid_params')
     from bots.relay import write_remote_roster, claim_pending_envelopes, write_reply
-    if operation == 'roster':
-        return {'count': write_remote_roster(home, params.get('agents'), params.get('desktop'))}
-    if operation == 'outbox':
-        return {'envelopes': claim_pending_envelopes(home, params.get('desktop'))}
+    try:
+        if operation == 'roster':
+            return {'count': write_remote_roster(home, params.get('agents'), params.get('desktop'))}
+        if operation == 'outbox':
+            return {'envelopes': claim_pending_envelopes(home, params.get('desktop'))}
+    except RuntimeError as exc:  # the mailbox lock timed out; the Desktop repeats both calls
+        raise AuthorityRefusal('relay_busy') from exc
     try:
         write_reply(home, params.get('id'), reply=params.get('reply', ''),
                     error=params.get('error', ''), reason=params.get('reason', ''))

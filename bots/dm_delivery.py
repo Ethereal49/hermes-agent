@@ -217,8 +217,8 @@ def _try_relay_delivery(root: Path, raw_target: str, content: str, me: str, *,
     try:
         from bots.roster_probe import _handle, _hermes_root, _roster, local_taken_forms
         from bots.relay import (
-            EnvelopeRefusedError, _target_aliases, enqueue_envelope, read_remote_roster, remote_target_forms,
-            resolve_remote_target, waiter_command,
+            EnvelopeRefusedError, enqueue_envelope, read_remote_roster, remote_target_forms,
+            remote_target_matches, resolve_remote_target, waiter_command,
         )
 
         roster = read_remote_roster(root)
@@ -226,18 +226,19 @@ def _try_relay_delivery(root: Path, raw_target: str, content: str, me: str, *,
         if match is None:
             return None
         if match == "ambiguous":
-            want, _at, conn = (part.strip().lower() for part in raw_target.strip().lstrip("@").partition("@"))
+            matched = {id(r) for r in remote_target_matches(raw_target, roster)}
             forms = [form for r, form in zip(roster, remote_target_forms(roster, local_taken_forms(root)))
-                     if want in _target_aliases(r) and (not conn or r["connection_id"].lower() == conn)]
-            distinct = list(dict.fromkeys(forms))
-            if len(distinct) < len(forms):
-                # Two Desktops publish this (connection, profile) under one name: connection ids are
-                # fixed per Desktop, so only a bot's own name can tell the rows apart.
+                     if id(r) in matched]
+            usable = [form for form in forms if forms.count(form) == 1]
+            if len(usable) < len(forms):
+                # Two Desktops publish one (connection, profile) under one name: connection ids are
+                # fixed per Desktop, so only a bot's own name can tell those rows apart.
+                offer = f" Others it matches: {', '.join(usable)}." if usable else ""
                 return _err(f"'{raw_target}' matches bots that more than one Desktop publishes under the same "
                             "connection and name, so nothing tells them apart. Give one of them a different name "
-                            "in Bot Mode and address it by that name.")
+                            f"in Bot Mode and address it by that name.{offer}")
             return _err(f"'{raw_target}' exists on several connected machines — disambiguate with one of: "
-                        f"{', '.join(distinct)}.")
+                        f"{', '.join(usable)}.")
         try:
             envelope = enqueue_envelope(root, target=match, message=content, sender_profile=me,
                                        sender_handle=_handle(me, [n for n, _d in _roster(_hermes_root(root))]))

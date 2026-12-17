@@ -204,6 +204,42 @@ def test_two_desktops_reaching_one_machine_share_the_target(root):
     bot_relay.write_remote_roster(root, [{**row, "install": "e" * 32}], DESKTOP_B)
     assert bot_relay.resolve_remote_target("hermes@cloud-1", bot_relay.read_remote_roster(root)) == "ambiguous"
 
+    # A third Desktop reaching A's machine folds with A; B's different machine stays its own row.
+    bot_relay.write_remote_roster(root, [row], "d" * 32)
+    assert [r.get("desktops", [r["desktop"]]) for r in bot_relay.read_remote_roster(root)] == [
+        [DESKTOP_A, "d" * 32], [DESKTOP_B]]
+
+
+def test_a_claim_cut_short_is_finished_by_the_next_of_its_desktops(root):
+    """Claiming a shared envelope is a rename and then a write. A gateway that stopped between the
+    two leaves it claimed but still stamped for both: the next of them to drain becomes its
+    courier, a Desktop it was never addressed through still gets nothing."""
+    row = {**_rows()[0], "install": "c" * 32}
+    bot_relay.write_remote_roster(root, [row], DESKTOP_A)
+    bot_relay.write_remote_roster(root, [row], DESKTOP_B)
+    target = bot_relay.resolve_remote_target("hermes@cloud-1", bot_relay.read_remote_roster(root))
+    env = bot_relay.enqueue_envelope(root, target=target, message="hi", sender_profile="ops", sender_handle="ops")
+    base = Path(root) / "bot_relay"
+    (base / "outbox" / f"{env['id']}.json").rename(base / "claimed" / f"{env['id']}.json")
+
+    assert bot_relay.claim_pending_envelopes(root, "d" * 32) == []
+    assert [e["target_desktops"] for e in bot_relay.claim_pending_envelopes(root, DESKTOP_A)] == [[DESKTOP_A]]
+    assert bot_relay.claim_pending_envelopes(root, DESKTOP_B) == []
+
+
+def test_a_reply_stamp_two_desktops_rows_share_names_neither(root):
+    """Two Desktops each publish `hermes@local` for their own machine. A DM relayed from one is
+    stamped for the reply; picking either row's form would address the other Desktop's bot."""
+    bot_relay.write_remote_roster(root, [_local_row("Ana's Mac")], DESKTOP_A)
+    message = "Message from 🤖 Hermes (@hermes): hi"
+
+    one = bot_relay.qualify_sender_stamp(message, "hermes", "local", bot_relay.read_remote_roster(root), {"hermes"})
+    bot_relay.write_remote_roster(root, [_local_row("Bo's Mac")], DESKTOP_B)
+    two = bot_relay.qualify_sender_stamp(message, "hermes", "local", bot_relay.read_remote_roster(root), {"hermes"})
+
+    assert "(@ana-s-mac)" in one
+    assert "(@hermes@local)" in two
+
 
 def test_a_desktop_that_stopped_syncing_leaves_the_roster(root, monkeypatch):
     """Rows are only ever replaced by their own publisher, so a Desktop that closed for good (or
@@ -581,6 +617,14 @@ def test_two_desktops_rows_for_one_name_are_told_apart_by_the_bots_own_names(tmp
     twins = json.loads(message_agent_tool(target="ops-bot", message="hi", agent=agent))["error"]
 
     assert "different name" not in twins and "scout" in twins and "scout2" in twins
+
+    # A clashing pair does not hide the form that already works.
+    bot_relay.write_remote_roster(home, [_local_row("Mac"), {**_rows()[0], "title": "Cloud"}], DESKTOP_A)
+    bot_relay.write_remote_roster(home, [_local_row("Mac")], DESKTOP_B)
+
+    mixed = json.loads(message_agent_tool(target="hermes", message="hi", agent=agent))["error"]
+
+    assert "different name" in mixed and "cloud" in mixed
 
 
 def test_remote_default_is_addressable_by_its_title_slug(tmp_path, monkeypatch):
