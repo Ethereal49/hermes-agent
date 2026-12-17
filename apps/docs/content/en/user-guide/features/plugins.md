@@ -425,7 +425,8 @@ Declarative plugins are symlinked with a `nix-managed-` prefix — they coexist 
 ```bash
 hermes plugins                               # unified interactive UI
 hermes plugins list                          # table: enabled / disabled / not enabled (bundled backends,
-                                             # platforms and the live memory.provider count as enabled)
+                                             # platforms and the live memory.provider count as enabled);
+                                             # ./.hermes/plugins too when HERMES_ENABLE_PROJECT_PLUGINS is set
 hermes plugins search <term>                 # search the Hermes plugin catalog
 hermes plugins install <name>                # install a catalog entry (repo @ reviewed pinned SHA)
 hermes plugins install user/repo             # install from Git, then prompt Enable? [y/N]
