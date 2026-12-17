@@ -69,8 +69,9 @@ def cmd_list(args: Any | None = None) -> None:
     rows = [
         (name, _entry_status((name, version, description, source, _dir, key), enabled, disabled, active, keys),
          str(version), description,
-         # Install pins are recorded per user install; a project copy of the same name has none.
-         catalog.catalog_annotation(_dir) or (source != "project" and _pc()._pin_annotation(name, pins)) or source,
+         # Install pins are recorded per user install, by name: another copy of that name has none.
+         catalog.catalog_annotation(_dir) or (source in {"user", "git"} and _pc()._pin_annotation(name, pins))
+         or source,
          catalog.removed_annotation(name, _dir, removed_entries))
         for name, version, description, source, _dir, key in entries
     ]

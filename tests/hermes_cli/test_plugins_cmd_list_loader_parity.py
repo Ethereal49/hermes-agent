@@ -107,6 +107,30 @@ def test_project_dir_claiming_a_bundled_name_does_not_replace_it(plugin_home, mo
     assert _listed_source("real", capsys) == ("bundled", "bundled")
 
 
+def test_unparsable_bundled_copy_does_not_block_a_project_plugin(plugin_home, monkeypatch, tmp_path, capsys):
+    _home, project, enable = plugin_home
+    monkeypatch.setenv("HERMES_ENABLE_PROJECT_PLUGINS", "1")
+    _write_plugin(tmp_path / "bundled", "alias", "name: [\n")
+    _write_plugin(project / ".hermes" / "plugins", "valid", "name: alias\n")
+    enable("alias")
+
+    assert _loaded_by_runtime()["alias"]["source"] == "project"
+    assert _listed_source("alias", capsys) == ("project", "project")
+
+
+def test_bundled_fallback_is_not_labelled_with_the_unparsable_user_copy_pin(
+        plugin_home, monkeypatch, tmp_path, capsys):
+    home, _project, enable = plugin_home
+    _write_plugin(tmp_path / "bundled", "real", "name: real\n")
+    _write_plugin(home / "plugins", "real", "name: [\n")
+    monkeypatch.setattr(plugins_cmd, "_read_install_metadata",
+                        lambda: {"real": {"pinned": True, "revision": "a" * 40}})
+    enable("real")
+
+    assert _loaded_by_runtime()["real"]["source"] == "bundled"
+    assert _listed(capsys)["real"]["source"] == "bundled"
+
+
 def test_project_plugin_is_not_labelled_with_the_user_copy_pin(plugin_home, monkeypatch, capsys):
     home, project, enable = plugin_home
     monkeypatch.setenv("HERMES_ENABLE_PROJECT_PLUGINS", "1")

@@ -1000,7 +1000,7 @@ def _scan_level(base: Path, source: str, skip_names: set, prefix: str, depth: in
 def _scan_project_plugins(seen: dict) -> None:
     """Add ``./.hermes/plugins`` rows to *seen* as the loader reads them: its own scan (which drops staging,
     dunder and foreign-harness dirs and unparsable manifests) and its winner rule — a project copy replaces
-    an earlier one, except a bundled key claimed from a differently named directory
+    an earlier one, except a parsed bundled key claimed from a differently named directory
     (``plugins_discovery.resolve_manifest_winners``)."""
     from hermes_cli.plugins_discovery import scan_directory
     from hermes_cli.plugins_manifest import manifest_key
@@ -1008,7 +1008,8 @@ def _scan_project_plugins(seen: dict) -> None:
         # scan_directory always sets ``path`` (Optional on PluginManifest for other origins).
         key, plugin_dir = manifest_key(manifest), Path(manifest.path)  # ty: ignore[invalid-argument-type]
         shadowed = seen.get(key)
-        if shadowed is not None and shadowed[3] == "bundled" and Path(shadowed[4]).name != plugin_dir.name:
+        if (shadowed is not None and shadowed[3] == "bundled" and Path(shadowed[4]).name != plugin_dir.name
+                and not _manifest_parse_error(shadowed[4])):
             continue
         seen[key] = (manifest.name, package_manifest_version(plugin_dir), manifest.description, "project",
                      plugin_dir, key)
