@@ -353,7 +353,7 @@ wake = [
   # preparation fails on `uv pip check`.
   "sherpa-onnx-core==1.13.8",
   # text2token imports both tokenizers even for English phrases.
-  "sentencepiece==0.2.2",
+  "sentencepiece==0.2.3",
   "pypinyin==0.55.0",
   "pvporcupine==4.0.3",
   "sounddevice==0.5.6",
@@ -384,7 +384,7 @@ wake-sherpa = [
   "sherpa-onnx==1.13.8",
   # Required by the sherpa-onnx wheel. See [wake] for why it is explicit.
   "sherpa-onnx-core==1.13.8",
-  "sentencepiece==0.2.2",
+  "sentencepiece==0.2.3",
   "pypinyin==0.55.0",
 ]
 wake-porcupine = ["pvporcupine==4.0.3"]
