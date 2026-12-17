@@ -676,8 +676,8 @@ def _settle_leftover_steer(agent, result) -> bool:
     stays buffered: the claim's settlement returns it to its own queue place. The user's own Stop
     is the exception: handing a steer back would start the turn they just stopped, so it is
     dropped (a ticketed transfer unread, so its owner's withdraw still reclaims it). Read live,
-    not from the loop's ``interrupted`` snapshot: a Stop during finalizer cleanup counts too. Returns whether
-    the user's Stop was pending, read in the same step that clears it."""
+    not from the loop's ``interrupted`` snapshot: a Stop during finalizer cleanup counts too. A Stop also ends the
+    route's open provider outage. Returns whether the user's Stop was pending, read in the same step that clears it."""
     from agent.interrupt_control import settle_turn_end_steer
 
     leftover, user_stop = settle_turn_end_steer(agent)
@@ -685,6 +685,10 @@ def _settle_leftover_steer(agent, result) -> bool:
         result["pending_steer"] = leftover
         from agent.voice_turn_route import note_leftover_aside
         note_leftover_aside(agent, leftover, vars(agent).get("_steer_leftover_voices") or [None])
+    if user_stop:
+        # A Stop during the provider call ends the turn here, not at the interrupt exit.
+        from agent.provider_outage_budget import close_on_user_stop
+        close_on_user_stop(agent)
     return user_stop
 
 
