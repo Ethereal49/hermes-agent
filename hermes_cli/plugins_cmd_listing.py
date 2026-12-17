@@ -7,6 +7,7 @@ imported late here, never at module level).
 from __future__ import annotations
 
 import json
+import sys
 from pathlib import Path
 from typing import Any
 
@@ -68,12 +69,17 @@ def cmd_list(args: Any | None = None) -> None:
     rows = [
         (name, _entry_status((name, version, description, source, _dir, key), enabled, disabled, active, keys),
          str(version), description,
-         catalog.catalog_annotation(_dir) or _pc()._pin_annotation(name, pins) or source,
+         # Install pins are recorded per user install; a project copy of the same name has none.
+         catalog.catalog_annotation(_dir) or (source != "project" and _pc()._pin_annotation(name, pins)) or source,
          catalog.removed_annotation(name, _dir, removed_entries))
         for name, version, description, source, _dir, key in entries
     ]
     manifest_errors = [(row[0], _pc()._manifest_parse_error(entry[4]))
                        for row, entry in zip(rows, entries) if row[1] == "invalid manifest"]
+
+    if getattr(args, "json", False) or getattr(args, "plain", False):
+        for name, error in manifest_errors:  # stderr, so stdout stays machine-readable
+            print(f"{name} is enabled but does not load: {error}", file=sys.stderr)
 
     if getattr(args, "json", False):
         keys = ("name", "status", "version", "description", "source", "removed")

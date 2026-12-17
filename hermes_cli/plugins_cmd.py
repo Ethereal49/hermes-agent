@@ -907,15 +907,18 @@ def _manifest_parse_error(dir_path) -> str:
     """Why *dir_path*'s ``plugin.yaml`` does not parse to a mapping, else "". The loader skips such a
     plugin (``parse_manifest_file``), while :func:`_read_manifest_info` still lists it under its directory
     name, so the listing says why it does not load."""
+    from hermes_cli.plugins_manifest import parse_manifest_file
     if dir_path is None:
         return ""
+    plugin_dir = Path(dir_path)
     try:
-        manifest_file = _native_manifest_file(Path(dir_path))
-        if manifest_file is not None:
-            _load_yaml_manifest(manifest_file)
+        manifest_file = _native_manifest_file(plugin_dir)
+        if manifest_file is None or parse_manifest_file(manifest_file, plugin_dir, "user", "") is not None:
+            return ""
+        _load_yaml_manifest(manifest_file)  # the loader's parse failed: this one names the reason
     except (ValueError, PluginOperationError) as exc:
         return str(exc)
-    return ""
+    return f"Could not parse plugin manifest {manifest_file}"
 
 
 def _is_portable_plugin_dir(dir_path) -> bool:
@@ -987,10 +990,28 @@ def _scan_level(base: Path, source: str, skip_names: set, prefix: str, depth: in
                 _scan_level(d, source, set(), f"{prefix}/{d.name}" if prefix else d.name, 1, seen)
             continue
         name, version, description, key = info
-        if key in seen and source == "bundled":
+        # The loader drops an unparsable manifest before picking winners, so it never displaces another copy.
+        if key in seen and (source == "bundled" or _manifest_parse_error(d)):
             continue
         src_label = "git" if source == "user" and (d / ".git").exists() else source
         seen[key] = (name, version, description, src_label, d, key)
+
+
+def _scan_project_plugins(seen: dict) -> None:
+    """Add ``./.hermes/plugins`` rows to *seen* as the loader reads them: its own scan (which drops staging,
+    dunder and foreign-harness dirs and unparsable manifests) and its winner rule — a project copy replaces
+    an earlier one, except a bundled key claimed from a differently named directory
+    (``plugins_discovery.resolve_manifest_winners``)."""
+    from hermes_cli.plugins_discovery import scan_directory
+    from hermes_cli.plugins_manifest import manifest_key
+    for manifest in scan_directory(Path.cwd() / ".hermes" / "plugins", "project"):
+        # scan_directory always sets ``path`` (Optional on PluginManifest for other origins).
+        key, plugin_dir = manifest_key(manifest), Path(manifest.path)  # ty: ignore[invalid-argument-type]
+        shadowed = seen.get(key)
+        if shadowed is not None and shadowed[3] == "bundled" and Path(shadowed[4]).name != plugin_dir.name:
+            continue
+        seen[key] = (manifest.name, package_manifest_version(plugin_dir), manifest.description, "project",
+                     plugin_dir, key)
 
 
 def _discover_all_plugins() -> list:
@@ -1008,7 +1029,7 @@ def _discover_all_plugins() -> list:
     ):
         _scan_level(base, source, skip, "", 0, seen)
     if _env_enabled("HERMES_ENABLE_PROJECT_PLUGINS"):
-        _scan_level(Path.cwd() / ".hermes" / "plugins", "project", set(), "", 0, seen)
+        _scan_project_plugins(seen)
     # Entry-point plugins are installed as Python packages, so they have no plugin directory.
     for m in discover_entrypoint_manifests():
         seen.setdefault(m.name, (m.name, m.version, m.description, "entrypoint", m.path, m.name))

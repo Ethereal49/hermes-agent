@@ -1029,7 +1029,7 @@ Plugins occupy one of these states:
 | `not enabled` | Discovered but never opted in | No | No |
 | `invalid manifest` | Enabled, but its `plugin.yaml` does not parse, so it never loads (`hermes plugins list` and `show` print the parse error) | Yes | No |
 
-The default for a newly-installed or bundled plugin is `not enabled`. `hermes plugins list` shows all three distinct states so you can tell what's been explicitly turned off vs. what's just waiting to be enabled.
+The default for a newly-installed or bundled plugin is `not enabled`. `hermes plugins list` shows each of these states so you can tell what's been explicitly turned off vs. what's just waiting to be enabled.
 
 In a running session, `/plugins` shows which plugins are currently loaded.
 
