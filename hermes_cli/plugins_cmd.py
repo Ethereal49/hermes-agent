@@ -903,6 +903,21 @@ def _read_manifest_info(d: Path, prefix: str):
     return name, package_manifest_version(d), manifest.get("description", ""), key
 
 
+def _manifest_parse_error(dir_path) -> str:
+    """Why *dir_path*'s ``plugin.yaml`` does not parse to a mapping, else "". The loader skips such a
+    plugin (``parse_manifest_file``), while :func:`_read_manifest_info` still lists it under its directory
+    name, so the listing says why it does not load."""
+    if dir_path is None:
+        return ""
+    try:
+        manifest_file = _native_manifest_file(Path(dir_path))
+        if manifest_file is not None:
+            _load_yaml_manifest(manifest_file)
+    except (ValueError, PluginOperationError) as exc:
+        return str(exc)
+    return ""
+
+
 def _is_portable_plugin_dir(dir_path) -> bool:
     """True for an Agent Plugins v1 package (``plugin.json`` only; native ``plugin.yaml`` wins)."""
     try:

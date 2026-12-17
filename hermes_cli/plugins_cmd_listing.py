@@ -30,13 +30,18 @@ def _filter_plugin_entries(entries: list, args: Any, enabled: set, disabled: set
 
 
 def _entry_status(entry: tuple, enabled: set, disabled: set, active: set, keys=None) -> str:
-    """``_plugin_status`` for one ``_discover_all_plugins`` row."""
+    """``_plugin_status`` for one ``_discover_all_plugins`` row; an enabled plugin whose manifest the
+    loader cannot parse never loads, so it reads ``invalid manifest`` instead."""
     name, _version, _description, source, dir_path, key = entry
-    return _pc()._plugin_status(name, enabled, disabled, key, source=source, dir_path=dir_path, active=active,
-                                keys=keys)
+    status = _pc()._plugin_status(name, enabled, disabled, key, source=source, dir_path=dir_path, active=active,
+                                  keys=keys)
+    if status == "enabled" and source != "entrypoint" and _pc()._manifest_parse_error(dir_path):
+        return "invalid manifest"
+    return status
 
 
-_STATUS_MARKUP = {"disabled": "[red]disabled[/red]", "enabled": "[green]enabled[/green]"}
+_STATUS_MARKUP = {"disabled": "[red]disabled[/red]", "enabled": "[green]enabled[/green]",
+                  "invalid manifest": "[red]invalid manifest[/red]"}
 
 
 def cmd_list(args: Any | None = None) -> None:
@@ -61,13 +66,14 @@ def cmd_list(args: Any | None = None) -> None:
     removed_entries = catalog.resolved_removed_entries()
     active = _pc()._category_active_names()
     rows = [
-        (name, _pc()._plugin_status(name, enabled, disabled, key=key, source=source, dir_path=_dir, active=active,
-                                    keys=keys),
+        (name, _entry_status((name, version, description, source, _dir, key), enabled, disabled, active, keys),
          str(version), description,
          catalog.catalog_annotation(_dir) or _pc()._pin_annotation(name, pins) or source,
          catalog.removed_annotation(name, _dir, removed_entries))
         for name, version, description, source, _dir, key in entries
     ]
+    manifest_errors = [(row[0], _pc()._manifest_parse_error(entry[4]))
+                       for row, entry in zip(rows, entries) if row[1] == "invalid manifest"]
 
     if getattr(args, "json", False):
         keys = ("name", "status", "version", "description", "source", "removed")
@@ -111,6 +117,9 @@ def cmd_list(args: Any | None = None) -> None:
     console.print(table)
     for line in removed_lines:
         console.print(line)
+    from rich.markup import escape
+    for name, error in manifest_errors:
+        console.print(f"[red]✗ {escape(name)}[/red] is enabled but does not load: {escape(error)}")
     console.print()
     console.print("[dim]Compact view:[/dim] hermes plugins list --plain --no-bundled")
     console.print("[dim]Interactive toggle:[/dim] hermes plugins")
@@ -130,6 +139,9 @@ def cmd_show(name: str) -> None:
     emits = manifest.get("emits") or []
     listens = manifest.get("listens") or []
     status = _pc()._plugin_status(pname, _pc()._get_enabled_set(), _pc()._get_disabled_set(), key=key)
+    manifest_error = _pc()._manifest_parse_error(dir_path) if dir_path and source != "entrypoint" else ""
+    if status == "enabled" and manifest_error:
+        status = "invalid manifest"
     console.print()
     console.print(f"[bold]{pname}[/bold]" + (f" [dim]v{version}[/dim]" if version else ""))
     if description:
@@ -137,6 +149,9 @@ def cmd_show(name: str) -> None:
     console.print(f"[dim]Status:[/dim] {status}")
     console.print(f"[dim]Source:[/dim] {source}")
     console.print(f"[dim]Key:[/dim] {key}")
+    if manifest_error:
+        from rich.markup import escape
+        console.print(f"[dim]Manifest error:[/dim] {escape(manifest_error)}")
     if dir_path and source != "bundled":
         from hermes_cli.plugin_isolation import ISOLATION_HOST, isolation_mode
         from hermes_cli.plugin_isolation_audit import audit_plugin_dir

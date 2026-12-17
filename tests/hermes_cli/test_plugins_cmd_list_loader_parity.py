@@ -80,3 +80,36 @@ def test_project_plugins_stay_unlisted_without_the_opt_in(plugin_home, monkeypat
     assert "repo-tools" not in _loaded_by_runtime()
     assert "repo-tools" not in _listed(capsys)
     assert plugins_cmd._resolve_plugin_key("repo-tools") is None
+
+
+@pytest.mark.parametrize("manifest", ["name: [\n", "- just\n- a list\n"])
+def test_enabled_plugin_with_unparsable_manifest_is_not_reported_enabled(plugin_home, capsys, manifest):
+    home, _project, enable = plugin_home
+    _write_plugin(home / "plugins", "broken-manifest", manifest)
+    _write_plugin(home / "plugins", "healthy", "name: healthy\nversion: 1.0.0\n")
+    enable("broken-manifest", "healthy")
+
+    loaded = _loaded_by_runtime()
+    assert "broken-manifest" not in loaded and loaded["healthy"]["enabled"]
+
+    listed = _listed(capsys)
+    assert listed["broken-manifest"]["status"] == "invalid manifest"
+    assert listed["healthy"]["status"] == "enabled"
+
+    plugins_cmd.cmd_list(_args())
+    table = capsys.readouterr().out
+    assert "broken-manifest is enabled but does not load" in table
+    assert "plugin.yaml" in table
+
+    plugins_cmd.cmd_show("broken-manifest")
+    shown = capsys.readouterr().out
+    assert "Status: invalid manifest" in shown
+    assert "Manifest error:" in shown
+
+
+def test_disabled_plugin_with_unparsable_manifest_keeps_its_status(plugin_home, capsys):
+    home, _project, _enable = plugin_home
+    _write_plugin(home / "plugins", "broken-manifest", "name: [\n")
+    (home / "config.yaml").write_text("plugins:\n  disabled: [broken-manifest]\n", encoding="utf-8")
+
+    assert _listed(capsys)["broken-manifest"]["status"] == "disabled"
