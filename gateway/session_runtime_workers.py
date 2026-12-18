@@ -356,7 +356,8 @@ def stop_authority_work(authority):
             live.pending_retry_pending = False
             live.pending_retry_local_info = False
     from gateway.run_runtime import stop_authority_turns
-    stop_authority_turns(authority, in_process=True)
+    # Read on every join poll too: a worker that turns up mid-join is handed on like the first ones.
+    stop_authority_turns(authority, in_process=True, hand_off=getattr(authority, '_stop_hands_off', False))
     for _, holder in [*physical_workers(authority), *side_agents(authority)]:
         if holder and holder[0] is not None:
             interrupt_for_stop(authority, holder[0], 'Profile runtime is stopping')
