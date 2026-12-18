@@ -244,45 +244,40 @@ def wait_for_network(
     if reachable:
         return None
     started, polls, announced = time.monotonic(), 0, False
-    observed = started
+    deadline, observed = started + cap_s - waited, started
+
+    def park(seconds: float) -> Optional[dict[str, Any]]:
+        interrupted = interruptible_backoff_sleep(
+            agent, seconds, _retry, messages=messages, conversation_history=conversation_history,
+            api_call_count=api_call_count, abort_message="Interrupt detected while waiting for network, aborting.",
+            interrupt_text="Operation interrupted: waiting for the network to come back.",
+            activity_label="waiting for network",
+        )
+        if interrupted is not None:
+            return {"action": "return", "result": interrupted}
+        return {"action": "break"} if _retry.restart_with_redirected_messages else None
+
     while not reachable:
         if reachable is False and not announced and not agent._interrupt_requested:
             announced = True
             _announce_wait(agent, hop, cap_s, waited)
-        elapsed = time.monotonic() - started
-        slice_s = min(poll_slice(polls), cap_s - waited - elapsed)
+        slice_s = min(poll_slice(polls), deadline - time.monotonic())
         if slice_s <= 0:
             break
         polls += 1
-        agent._touch_activity(f"waiting for network ({elapsed:.0f}s)")
-        interrupted = interruptible_backoff_sleep(
-            agent, slice_s, _retry, messages=messages, conversation_history=conversation_history,
-            api_call_count=api_call_count, abort_message="Interrupt detected while waiting for network, aborting.",
-            interrupt_text="Operation interrupted: waiting for the network to come back.",
-            activity_label="waiting for network",
-        )
-        if interrupted is not None:
-            return {"action": "return", "result": interrupted}
-        if _retry.restart_with_redirected_messages:
-            return {"action": "break"}
-        if time.monotonic() - started >= cap_s - waited:
+        agent._touch_activity(f"waiting for network ({time.monotonic() - started:.0f}s)")
+        if (verdict := park(slice_s)) is not None:
+            return verdict
+        if time.monotonic() >= deadline:
             break
         reachable = hop_reachable(agent, hop, newer_than=observed)
         observed = time.monotonic()
     stagger_s = reconnect_delay(hop) if reachable else 0.0
-    if 0 < stagger_s < cap_s - waited - (time.monotonic() - started):
-        interrupted = interruptible_backoff_sleep(
-            agent, stagger_s, _retry, messages=messages, conversation_history=conversation_history,
-            api_call_count=api_call_count, abort_message="Interrupt detected while waiting for network, aborting.",
-            interrupt_text="Operation interrupted: waiting for the network to come back.",
-            activity_label="waiting for network",
-        )
-        if interrupted is not None:
-            return {"action": "return", "result": interrupted}
-        if _retry.restart_with_redirected_messages:
-            return {"action": "break"}
-    elapsed = time.monotonic() - started
-    if not reachable or elapsed >= cap_s - waited:
+    if 0 < stagger_s < deadline - time.monotonic() and (verdict := park(stagger_s)) is not None:
+        return verdict
+    now = time.monotonic()
+    elapsed = now - started
+    if not reachable or now >= deadline:
         _retry.offline_waited_s = cap_s
         agent._emit_diagnostic_status(f"🌐 Network wait limit reached after {cap_s / 60:.0f} min — giving up the wait.")
         return None
