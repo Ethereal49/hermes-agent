@@ -248,6 +248,10 @@ def retire_routes(conn, session_ids, *, expiring=()):
         conn.execute('DELETE FROM state_meta WHERE key=?', ('gateway.api.settings.v1.' + sid,))
         conn.execute('DELETE FROM state_meta WHERE key=?', ('codex.persistent_turn.v1.' + sid,))
         conn.execute('DELETE FROM state_meta WHERE key=?', (VIEWER_CLOSE_PREFIX + sid,))
+        # The chat's provider-outage records, one per route (agent/provider_outage_budget.py): the key range
+        # 'provider_outage:<sid>:' .. 'provider_outage:<sid>;' is exactly that prefix and walks the key index.
+        conn.execute('DELETE FROM state_meta WHERE key >= ? AND key < ?',
+                     ('provider_outage:' + sid + ':', 'provider_outage:' + sid + ';'))
     if not session_ids:
         return
     conn.execute(

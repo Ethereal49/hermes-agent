@@ -141,6 +141,11 @@ class SessionDeleteMixin:
                 table = usage.get(name, {})
                 for key in [k for k in table if isinstance(k, tuple) and k and k[0] == sid]:
                     del table[key]
+        # The chat's provider-outage records (one per route) leave with it, as SQLite's ``retire_routes`` drops them.
+        state_meta = staged_scope.get("state_meta", {})
+        for sid in doomed:
+            for key in [k for k in state_meta if k.startswith(f"provider_outage:{sid}:")]:
+                del state_meta[key]
         # Routes whose entry points at a doomed id vanish with the row, in the same transition.
         for entries in staged_scope.get("routing", {}).values():
             for key in [k for k, entry in entries.items() if str(entry.session_id) in doomed_set]:
