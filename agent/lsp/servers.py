@@ -11,7 +11,7 @@ from __future__ import annotations
 import logging
 import os
 import shutil
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Any, Callable, Dict, List, Optional, Sequence, Tuple
 
@@ -93,7 +93,7 @@ class ServerDef:
 class ServerContext:
     """User policy passed into :meth:`ServerDef.build_spawn` (install strategy, overrides)."""
     workspace_root: str
-    install_strategy: str = "auto"  # "auto" | "manual" | "off"
+    install_strategy: str = "manual"  # "auto" | "manual" | "off"; only "auto" downloads
     binary_overrides: dict[str, list[str]] = field(default_factory=dict)
     env_overrides: dict[str, dict[str, str]] = field(default_factory=dict)
     init_overrides: dict[str, dict[str, Any]] = field(default_factory=dict)
@@ -209,7 +209,7 @@ def _detect_python(root: Optional[str]) -> Optional[str]:
 _warned_once: set = set()
 
 
-def _warn_once(key: str, message: str) -> None:
+def warn_once(key: str, message: str) -> None:
     """Log ``message`` at WARNING the first time ``key`` is seen in this process."""
     if key not in _warned_once:
         _warned_once.add(key)
@@ -222,7 +222,7 @@ def _spawn_bash_ls(root: str, ctx: ServerContext) -> Optional[SpawnSpec]:
     init = ctx.init_overrides.get("bash-language-server", {})
     configured = init.get("shellcheckPath") or (init.get("bashIde") or {}).get("shellcheckPath")
     if not (isinstance(configured, str) and os.access(configured, os.X_OK)) and _which("shellcheck") is None:
-        _warn_once("shellcheck", "bash-language-server: shellcheck not found on PATH — shell diagnostics are off "
+        warn_once("shellcheck", "bash-language-server: shellcheck not found on PATH — shell diagnostics are off "
                    "until shellcheck is installed (apt: shellcheck, brew: shellcheck, scoop: shellcheck), then run "
                    "hermes lsp restart.")
         return None
@@ -317,11 +317,11 @@ def _spawn_vue(root: str, ctx: ServerContext) -> Optional[SpawnSpec]:
         return None
     trees = _node_modules_trees(bin_path, root)
     if _vue_server_major(trees) >= 3:
-        _warn_once("vue-tunnel", _VUE_TUNNEL_MSG)
+        warn_once("vue-tunnel", _VUE_TUNNEL_MSG)
         return None
     tsdk = _typescript_sdk_dir(trees)
     if tsdk is None:
-        _warn_once("vue-tsdk", _VUE_TSDK_MSG)
+        warn_once("vue-tsdk", _VUE_TSDK_MSG)
         return None
     return _make_spec(root, ctx, "vue-language-server", [bin_path, "--stdio"],
                       {"typescript": {"tsdk": tsdk}, "vue": {"hybridMode": False}})
@@ -344,7 +344,7 @@ def _spawn_typescript(root: str, ctx: ServerContext) -> Optional[SpawnSpec]:
     if not ctx.trusted:
         sdk = _typescript_sdk_dir(_node_modules_trees(bin_path, None))
         if sdk is None:
-            _warn_once("ts-untrusted", _TS_UNTRUSTED_MSG)
+            warn_once("ts-untrusted", _TS_UNTRUSTED_MSG)
             return None
         base = {"tsserver": {"path": sdk}}
     return _make_spec(root, ctx, "typescript", [bin_path, "--stdio"], base, seed=True)
@@ -386,7 +386,7 @@ def _spawn_powershell_es(root: str, ctx: ServerContext) -> Optional[SpawnSpec]:
         return None
     bundle = _find_pses_bundle(ctx)
     if bundle is None:
-        _warn_once("pses-bundle", _PSES_MISSING_MSG)
+        warn_once("pses-bundle", _PSES_MISSING_MSG)
         return None
     start_script = os.path.join(bundle, "PowerShellEditorServices", "Start-EditorServices.ps1")
     # PSES writes connection info to the session details file on startup.
@@ -463,8 +463,8 @@ _PY_MARKERS = ["pyproject.toml", "setup.py", "setup.cfg", "requirements.txt", "P
 _TS_EXTS = (".ts", ".tsx", ".js", ".jsx", ".mjs", ".cjs", ".mts", ".cts")
 
 # Several servers may claim one extension: the first is the default, a later one serves the file when an
-# earlier one is disabled (``lsp.servers.<id>.disabled``) or broken for that root (missing binary, crash,
-# timeout); a ``lsp.servers.<id>.command`` override puts its server first (``LSPService._candidates``).
+# earlier one is disabled (``lsp.servers.<id>.disabled``), has no binary, or is broken for that root
+# (crash, timeout); a ``lsp.servers.<id>.command`` override puts its server first (``LSPService._candidates``).
 # Native checkers lead: they answer an edit in tens of milliseconds, inside the write's own result.
 SERVERS: list[ServerDef] = [
     _server("ty", (".py", ".pyi"), "Python — Astral ty", markers=_PY_MARKERS, args=("server",), install_pkg="ty",
@@ -536,6 +536,14 @@ SERVERS: list[ServerDef] = [
 ]
 
 
+def resolve_command(srv: ServerDef, root: str, ctx: Optional[ServerContext] = None) -> Optional[list[str]]:
+    """The command ``srv`` would start for ``root`` now, found without installing anything; ``None`` when
+    it would not start (no binary, or a sidecar it needs is missing)."""
+    probe = replace(ctx, install_strategy="manual") if ctx is not None else ServerContext(root)
+    spec = srv.build_spawn(root, probe)
+    return spec.command if spec is not None and spec.command else None
+
+
 def servers_for_file(file_path: str, servers: Optional[Sequence[ServerDef]] = None) -> list[ServerDef]:
     """Every entry of ``servers`` (default: the built-in registry) that handles ``file_path``, in order."""
     return [srv for srv in (SERVERS if servers is None else servers) if srv.matches(file_path)]
@@ -558,7 +566,7 @@ def _custom_spawn(server_id: str, command: Sequence[str]) -> _SpawnFn:
     def build(root: str, ctx: ServerContext) -> Optional[SpawnSpec]:
         bin_path = _which(os.path.expanduser(command[0]))
         if bin_path is None:
-            _warn_once(f"custom:{server_id}", f"lsp.servers.{server_id}: command {command[0]!r} not found on PATH — server skipped")
+            warn_once(f"custom:{server_id}", f"lsp.servers.{server_id}: command {command[0]!r} not found on PATH — server skipped")
             return None
         return _make_spec(root, ctx, server_id, [bin_path, *command[1:]])
     return build
@@ -600,5 +608,6 @@ __all__ = [
     "custom_servers",
     "find_server_for_file",
     "language_id_for",
+    "resolve_command",
     "servers_for_file",
 ]
