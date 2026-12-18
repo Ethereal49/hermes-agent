@@ -332,6 +332,8 @@ class TestResumePendingSystemNote:
         pytest.param('addressed', 1, '', set(), ['read data'], id='later-addressed-message'),
         pytest.param('mismatched', 1, '', set(), ['read data'], id='last-user-mismatch'),
         pytest.param('read_failure', 1, '', set(), ['read data'], id='evidence-read-fails'),
+        pytest.param('split_calls', 2, '', set(), ['read data', 'saved'], id='one-call-per-assistant-row'),
+        pytest.param('chatter_between', 2, '', {'call_write'}, ['read data'], id='observed-chatter-between-results'),
     ])
     def test_reopened_transcript_names_only_missing_results(self, tmp_path, case, answers, text, named, shown):
         from gateway.run_turn_runner import TurnRunner
@@ -344,13 +346,17 @@ class TestResumePendingSystemNote:
         if case == 'merged':
             store.append_to_transcript(sid, {'role': 'user', 'content': 'first instruction'})
         store.append_to_transcript(sid, {'role': 'user', 'content': 'read then write'})
-        store.append_to_transcript(sid, {'role': 'assistant', 'content': '', 'tool_calls': [
+        calls = [
             {'id': 'call_read', 'type': 'function', 'function': {'name': 'read_file', 'arguments': '{}'}},
             {'id': 'fc_item', 'call_id': 'call_write', 'type': 'function',
              'function': {'name': 'write_file', 'arguments': '{"path":"target.txt"}'}},
-        ]})
+        ]
+        for row_calls in ([calls[:1], calls[1:]] if case == 'split_calls' else [calls]):
+            store.append_to_transcript(sid, {'role': 'assistant', 'content': '', 'tool_calls': row_calls})
         results = [('call_read', 'read data'), ('call_write', 'saved')][:answers]
-        for call_id, result in results:
+        for n, (call_id, result) in enumerate(results):
+            if case == 'chatter_between' and n:
+                store.append_to_transcript(sid, {'role': 'user', 'content': 'side chatter', 'observed': True})
             store.append_to_transcript(sid, {'role': 'tool', 'tool_call_id': call_id, 'content': result})
         if case in ('observed', 'addressed'):
             store.append_to_transcript(sid, {'role': 'user', 'content': 'later message', 'observed': case == 'observed'})
@@ -363,7 +369,7 @@ class TestResumePendingSystemNote:
             assert reopened.get_or_create_session(source).session_id == sid
             ctx = TurnContext(source=source, session_id=sid, session_key=entry.session_key, message=text,
                               history=reopened.load_transcript(sid), user_config={},
-                              channel_prompt='observed Telegram group context' if case in ('observed', 'addressed') else None)
+                              channel_prompt='observed Telegram group context' if case in ('observed', 'addressed', 'chatter_between') else None)
             if case == 'mismatched':
                 ctx.history[0]['message_uid'] = 'different-user'
             turn = TurnRunner(runner, ctx)

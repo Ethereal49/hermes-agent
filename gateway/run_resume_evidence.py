@@ -8,12 +8,14 @@ tell "never attempted" from "possibly done" (an order submitted, a message sent)
 
 from __future__ import annotations
 
+import copy
 import json
 from typing import Any, Sequence
 
 from gateway.session_transcript import TranscriptReadError
 from session_rules.turns import (
-    ABSORBED_MESSAGE_UIDS, coalesce_tool_call_id, message_uid_or_none, tool_call_id_variants, tool_result_id_variants, uid_list,
+    ABSORBED_MESSAGE_UIDS, coalesce_tool_call_id, message_uid_or_none, repair_message_sequence, tool_call_id_variants,
+    tool_result_id_variants, uid_list,
 )
 
 # Enough of each call's arguments to identify the action; the note is not a transcript.
@@ -63,23 +65,30 @@ def _call_line(tc: Any) -> str:
     return f"- {fn.get('name') or '(unnamed tool)'} {args} (call id {coalesce_tool_call_id(tc) or 'unknown'})"
 
 
-def unanswered_tool_calls_record(history: Sequence[dict]) -> str:
-    """Name each tool call of the interrupted turn (after the last user row) that has no result in the
-    tool run right after it, as a note suffix; ``""`` when every call was answered."""
+def _last_turn(history: Sequence[dict]) -> list[dict]:
     start = max((i + 1 for i, m in enumerate(history) if isinstance(m, dict) and m.get("role") == "user"), default=0)
+    return [m for m in history[start:] if isinstance(m, dict)]
+
+
+def _shown_call_ids(history: Sequence[dict]) -> set[str]:
+    # The replay's own repair keeps a call only with its result: what survives it, paired, is what the model sees.
+    turn = copy.deepcopy(_last_turn(history))
+    repair_message_sequence(None, turn)
+    calls = {v for m in turn if m.get("role") == "assistant" for tc in m.get("tool_calls") or () for v in tool_call_id_variants(tc)}
+    return calls & {v for m in turn if m.get("role") == "tool" for v in tool_result_id_variants(m.get("tool_call_id"))}
+
+
+def unanswered_tool_calls_record(history: Sequence[dict], shown: Sequence[dict] | None = None) -> str:
+    """Name each tool call of the interrupted turn (after the last user row of ``history``) that the model
+    will not see with a result, as a note suffix; ``""`` when it sees every one. ``shown`` is the replay
+    history (default ``history``); a call counts as seen when it survives sequence repair of it."""
+    seen = _shown_call_ids(history if shown is None else shown)
     lines: list[str] = []
-    turn = list(history[start:])
-    for i, msg in enumerate(turn):
-        if not (isinstance(msg, dict) and msg.get("role") == "assistant" and msg.get("tool_calls")):
-            continue
-        answered: set[str] = set()
-        for follower in turn[i + 1:]:
-            if not (isinstance(follower, dict) and follower.get("role") == "tool"):
-                break
-            answered.update(tool_result_id_variants(follower.get("tool_call_id")))
-        lines += [_call_line(tc) for tc in msg["tool_calls"] if not tool_call_id_variants(tc) & answered]
+    for msg in _last_turn(history):
+        if msg.get("role") == "assistant":
+            lines += [_call_line(tc) for tc in msg.get("tool_calls") or () if not tool_call_id_variants(tc) & seen]
     if not lines:
         return ""
     more = f"\n- … and {len(lines) - _MAX_CALLS} more" if len(lines) > _MAX_CALLS else ""
-    return ("\n\nThese tool calls of the interrupted turn have NO recorded result (outcome UNKNOWN; they may have "
-            "run) and are not shown in the history:\n" + "\n".join(lines[:_MAX_CALLS]) + more)
+    return ("\n\nThese tool calls of the interrupted turn have no result in the history (outcome UNKNOWN; they "
+            "may have run):\n" + "\n".join(lines[:_MAX_CALLS]) + more)
