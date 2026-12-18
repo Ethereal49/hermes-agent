@@ -19,7 +19,11 @@ import sys
 import threading
 import uuid
 
+from session_rules.state_compat import IncompatibleSavedState
+
 logger = logging.getLogger(__name__)
+
+_ROLLBACK_DOCS = "https://hermes-agent.nousresearch.com/docs/getting-started/updating#rolling-back-to-an-older-release"
 
 
 def reserved_profile_homes(runner):
@@ -63,14 +67,23 @@ async def _build_profile_authority(runner, name, home, *, register):
             authority = await initialize_session_authority(
                 runner, profile_id=str(home), instance_id=instance_id, persistence=reference,
                 register=register)
-        except BaseException:
+        except BaseException as exc:
             reference.close()
             if not register:  # the launch slot is never removed: the boot fails with the build's own error
                 registry.remove(home)
+            elif isinstance(exc, IncompatibleSavedState):
+                _warn_unreadable_saved_state(name, home, exc)
             raise
         authority.store_reference = reference
     registry.replace(home, authority)
     return authority
+
+
+def _warn_unreadable_saved_state(name, home, exc):
+    """The refusal holds until the store or the release changes, so a restart cannot clear it: name the way back."""
+    logger.warning("Profile '%s' (%s) not started: %s. Go back to the release that wrote this saved state to finish or "
+                   "cancel that work, or restore the state from before the update: %s",
+                   name, home, exc.verdict.reason, _ROLLBACK_DOCS)
 
 
 def open_profile_store(runner, home):
