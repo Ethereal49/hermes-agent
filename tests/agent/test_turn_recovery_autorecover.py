@@ -355,8 +355,12 @@ def test_simultaneous_polls_share_one_probe_per_hop_and_stop_cancels_only_its_tu
     assert ar.hop_reachable(profile_b, hop) is False
 
 
-@pytest.mark.parametrize("overrun", ["poll", "probe", "stagger"])
-def test_reconnect_after_wait_limit_cannot_restart_the_call(monkeypatch, overrun):
+@pytest.mark.parametrize("overrun", ["poll", "probe", "stagger", "down"])
+def test_a_hop_answering_at_the_wait_limit_resumes_and_a_silent_one_gives_up(monkeypatch, overrun):
+    """The last poll (``poll``), a check (``probe``) or the reconnect stagger (``stagger``) ends past
+    the limit: the hop's check still decides, so a hop that answers resumes the same call, and the
+    spent budget sends a later connect failure to the ladder. ``down``: the check at the limit fails
+    and the wait gives up without another poll."""
     from agent import turn_recovery_autorecover as ar
     now = 0.0
     probes = []
@@ -364,7 +368,7 @@ def test_reconnect_after_wait_limit_cannot_restart_the_call(monkeypatch, overrun
     def check(*args, **kwargs):
         nonlocal now
         probes.append(now)
-        if len(probes) == 1:
+        if len(probes) == 1 or overrun == "down":
             return False
         if overrun == "probe":
             now = 2.1
@@ -372,7 +376,7 @@ def test_reconnect_after_wait_limit_cannot_restart_the_call(monkeypatch, overrun
 
     def sleep(agent, seconds, retry, **kwargs):
         nonlocal now
-        now = 2.1 if overrun == "poll" or now else 1.0
+        now = 2.1 if overrun in ("poll", "down") or now else 1.0
 
     monkeypatch.setattr(ar, "time", SimpleNamespace(monotonic=lambda: now))
     monkeypatch.setattr(ar, "offline_wait_seconds", lambda: 60.0)
@@ -384,10 +388,12 @@ def test_reconnect_after_wait_limit_cannot_restart_the_call(monkeypatch, overrun
     agent, retry, err = _Agent(), TurnRetryState(offline_waited_s=58.0), _connect_error(443)
     verdict = ar.wait_for_network(agent, err, classify_api_error(err, provider="custom"), retry,
                                   messages=[], conversation_history=None, api_call_count=1)
-    assert verdict is None
-    assert probes == ([0.0] if overrun == "poll" else [0.0, 1.0])
+    resumed = overrun != "down"
+    assert verdict == ({"action": "continue"} if resumed else None)
+    assert probes == ([0.0, 2.1] if overrun in ("poll", "down") else [0.0, 1.0])
     assert retry.offline_waited_s == 60.0
-    assert not any("Network back" in s for s in agent.statuses)
+    assert any("Network back" in s for s in agent.statuses) is resumed
+    assert any("wait limit reached" in s for s in agent.statuses) is not resumed
 
 
 @pytest.mark.real_retry_backoff

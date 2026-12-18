@@ -268,20 +268,20 @@ def wait_for_network(
         agent._touch_activity(f"waiting for network ({time.monotonic() - started:.0f}s)")
         if (verdict := park(slice_s)) is not None:
             return verdict
-        if time.monotonic() >= deadline:
-            break
         reachable = hop_reachable(agent, hop, newer_than=observed)
         observed = time.monotonic()
-    stagger_s = reconnect_delay(hop) if reachable else 0.0
-    if 0 < stagger_s < deadline - time.monotonic() and (verdict := park(stagger_s)) is not None:
-        return verdict
-    now = time.monotonic()
-    elapsed = now - started
-    if not reachable or now >= deadline:
+    if not reachable:
         _retry.offline_waited_s = cap_s
         agent._emit_diagnostic_status(f"🌐 Network wait limit reached after {cap_s / 60:.0f} min — giving up the wait.")
         return None
-    _retry.offline_waited_s = waited + elapsed
+    stagger_s = reconnect_delay(hop)
+    if 0 < stagger_s < deadline - time.monotonic() and (verdict := park(stagger_s)) is not None:
+        return verdict
+    elapsed = time.monotonic() - started
+    # The last poll ends at the limit and its check (bounded by the probe timeout) still decides: a hop
+    # that answers resumes the call, because the ladder may have no cycles left and would end the turn
+    # as a provider outage while the network is back.
+    _retry.offline_waited_s = min(waited + elapsed, cap_s)
     agent._emit_diagnostic_status(f"🌐 Network back after {elapsed:.0f}s — continuing.")
     logger.warning("%sNetwork back (%s:%s) after %.0fs — resuming the API call", agent.log_prefix, hop[0], hop[1], elapsed)
     return {"action": "continue"}
