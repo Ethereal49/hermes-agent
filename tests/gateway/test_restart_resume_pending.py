@@ -392,6 +392,7 @@ class TestResumePendingSystemNote:
                 assert (f'call id {call_id})' in ctx.message) == (call_id in named)
             assert ('write_file' in ctx.message and 'target.txt' in ctx.message) == ('call_write' in named)
             assert ('outcome UNKNOWN' in ctx.message) == bool(named)
+            assert ('could not be read back' in ctx.message) == (case == 'read_failure')
             assert [m['content'] for m in history if m['role'] == 'tool'] == shown
             assert persist == (text or ctx.message)
         finally:

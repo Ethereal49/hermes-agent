@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import copy
 import json
+import logging
 from typing import Any, Sequence
 
 from gateway.session_transcript import TranscriptReadError
@@ -18,9 +19,13 @@ from session_rules.turns import (
     tool_result_id_variants, uid_list,
 )
 
+logger = logging.getLogger(__name__)
+
 # Enough of each call's arguments to identify the action; the note is not a transcript.
 _ARGS_CHARS = 300
 _MAX_CALLS = 8
+_UNREAD_RECORD = ("\n\nThe interrupted turn's tool calls could not be read back; any action requested after the last "
+                  "user message may have run. Inspect state before repeating it.")
 
 
 def _last_user_uid(history: Sequence[dict]) -> str | None:
@@ -36,6 +41,11 @@ def _without_chatter(history):
     return [m for m in history if not (m.get('role') == 'user' and m.get('observed') and m.get('content'))]
 
 
+class _UnreadTranscript(list):
+    """The loaded history standing in for a transcript that could not be read: its repair already dropped
+    the unanswered calls, so the note must say it cannot list them instead of reading as every call answered."""
+
+
 def resume_evidence_history(store, entry, ctx, agent_history, *, separate_observed: bool):
     snapshot = ctx.history or ()
     uid = _last_user_uid(snapshot)
@@ -44,7 +54,9 @@ def resume_evidence_history(store, entry, ctx, agent_history, *, separate_observ
     try:
         raw = store.load_transcript(ctx.session_id, repair_alternation=False)
     except TranscriptReadError:
-        return agent_history
+        logger.warning("Resume note for session %s cannot list the interrupted turn's tool calls (transcript read "
+                       "failed); the note tells the model to inspect state before repeating any action", ctx.session_id)
+        return _UnreadTranscript(agent_history)
     if _last_user_uid(raw) != uid:
         return agent_history
     if separate_observed:
@@ -82,6 +94,8 @@ def unanswered_tool_calls_record(history: Sequence[dict], shown: Sequence[dict] 
     """Name each tool call of the interrupted turn (after the last user row of ``history``) that the model
     will not see with a result, as a note suffix; ``""`` when it sees every one. ``shown`` is the replay
     history (default ``history``); a call counts as seen when it survives sequence repair of it."""
+    if isinstance(history, _UnreadTranscript):
+        return _UNREAD_RECORD
     seen = _shown_call_ids(history if shown is None else shown)
     lines: list[str] = []
     for msg in _last_turn(history):
