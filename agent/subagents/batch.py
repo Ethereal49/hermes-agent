@@ -527,10 +527,11 @@ def _dispatch_background(batch: _Batch) -> str:
             continue
         _restore_parent_cancellation(unit)
         if dispatch.get("reason") == ADMISSION_FAILED:
-            _refuse_unlaunched(batch, units[k:], completed=not dispatched)
+            error = dispatch.get("error") or ADMISSION_ERROR
+            _refuse_unlaunched(batch, units[k:], error, completed=not dispatched)
             if not dispatched:
                 from tools.registry import tool_error
-                return tool_error(ADMISSION_ERROR, status="rejected", reason=ADMISSION_FAILED,
+                return tool_error(error, status="rejected", reason=ADMISSION_FAILED,
                                   **({} if batch.detached_only else {"refused": batch.refused}))
             break
         if not dispatched and batch.detached_only:
@@ -561,11 +562,11 @@ def _settle_refused_transcripts(refused: list[dict[str, Any]], live_deleg_id: Op
     update_manifest_statuses(live_deleg_id, refused, home=live_home, completed=completed)
 
 
-def _refuse_unlaunched(batch: _Batch, units: list[_Batch], *, completed: bool) -> None:
+def _refuse_unlaunched(batch: _Batch, units: list[_Batch], error: str, *, completed: bool) -> None:
     entries: list[dict[str, Any]] = []
     for unit in units:
         for i, _, child in unit.children:
-            entry = _fabricated_entry(i, "error", ADMISSION_ERROR, child)
+            entry = _fabricated_entry(i, "error", error, child)
             entry.pop("_child_role", None)
             entry["reason"] = ADMISSION_FAILED
             entries.append(entry)
