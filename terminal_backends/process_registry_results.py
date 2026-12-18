@@ -153,6 +153,10 @@ def load_completed_results(prefix: str = "") -> dict:
             )
             session._completion_event.set()
             results[session.id] = session
-        except (OSError, ValueError, KeyError, TypeError, *STORE_FAILURES):
+        except (ConfigBackendUnavailable, *STORE_FAILURES) as exc:
+            # Withheld, not dropped: without proof of the parent the receipt stays on disk for the next read.
+            logger.warning("Could not verify access to retained process result %s (%s); retry when the config "
+                           "backend and session store are available", path.stem, exc)
+        except (OSError, ValueError, KeyError, TypeError):
             logger.debug("Skipping unreadable process result %s", path.name, exc_info=True)
     return results
